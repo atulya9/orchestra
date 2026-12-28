@@ -11,12 +11,17 @@ lead (your agent) ──orchestra delegate──▶ worker in .orchestra/worktre
                   ──orchestra review────▶ reviewer (never the author's model)
 ```
 
+![orchestra demo](assets/demo.gif)
+
 ## Install
 
 ```bash
 git clone https://github.com/atulya9/orchestra.git
 orchestra/install.sh                     # --dry-run to preview
 ```
+
+You can also install the skills via [skills.sh](https://skills.sh) (`npx skills add atulya9/orchestra -g`);
+still run `install.sh` (or put `bin/orchestra` on `PATH`) for the `orchestra` CLI and config templates.
 
 Then pick models for the roles, using the CLIs you already have (see [Models](#models)):
 
