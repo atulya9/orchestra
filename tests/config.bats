@@ -8,6 +8,17 @@ setup() { setup_env; }
   [ "$(CODEX_THREAD_ID=x "$ORCH" models list | grep 'lead agent')" = "  lead agent      codex" ]
   [ "$(CODEX_SESSION_ID=x "$ORCH" models list | grep 'lead agent')" = "  lead agent      codex" ]
   [ "$(GROK_SESSION_ID=x "$ORCH" models list | grep 'lead agent')" = "  lead agent      grok" ]
+  [ "$(CURSOR_AGENT=1 "$ORCH" models list | grep 'lead agent')" = "  lead agent      grok" ]
+  [ "$(OPENCODE=1 "$ORCH" models list | grep 'lead agent')" = "  lead agent      opencode" ]
+  [ "$(OPENCODE_PID=123 "$ORCH" models list | grep 'lead agent')" = "  lead agent      opencode" ]
+  [ "$(OPENCODE_CLIENT=cli "$ORCH" models list | grep 'lead agent')" = "  lead agent      opencode" ]
+  [ "$(OPENCODE_SESSION_ID=x "$ORCH" models list | grep 'lead agent')" = "  lead agent      opencode" ]
+  [ "$(COPILOT_CLI=1 "$ORCH" models list | grep 'lead agent')" = "  lead agent      copilot" ]
+  [ "$(COPILOT_SESSION_ID=x "$ORCH" models list | grep 'lead agent')" = "  lead agent      copilot" ]
+  [ "$(COPILOT_AGENT=1 "$ORCH" models list | grep 'lead agent')" = "  lead agent      copilot" ]
+  [ "$(COPILOT_AGENT_SESSION_ID=x "$ORCH" models list | grep 'lead agent')" = "  lead agent      copilot" ]
+  [ "$(PI_SESSION_ID=x "$ORCH" models list | grep 'lead agent')" = "  lead agent      pi" ]
+  [ "$(PI_CODING_AGENT=1 "$ORCH" models list | grep 'lead agent')" = "  lead agent      pi" ]
   [ "$(ORCHESTRA_LEAD=agy CLAUDECODE=1 "$ORCH" models list | grep 'lead agent')" = "  lead agent      agy" ]
   [ "$("$ORCH" models list | grep 'lead agent')" = "  lead agent      other" ]
 }
@@ -82,21 +93,26 @@ setup() { setup_env; }
   harness codex <<<'subagent = off'
   [ "$(CODEX_THREAD_ID=x placement codex/model-a)" = host ]
 
-  harness grok <<<'subagent = on'
+  # grok, copilot, opencode default to native subagents
   [ "$(GROK_SESSION_ID=x placement grok/grok-x)" = subagent ]
-  [ "$(GROK_SESSION_ID=x native_model grok/grok-x#high)" = grok-x ]
-
-  # opencode preserves full provider/model when subagent = on
-  harness opencode <<<'subagent = on'
+  [ "$(CURSOR_AGENT=1 native_model grok/grok-x#high)" = grok-x ]
+  [ "$(COPILOT_CLI=1 placement copilot/claude-sonnet-4.6#high)" = subagent ]
+  [ "$(COPILOT_CLI=1 native_model copilot/claude-sonnet-4.6#high)" = claude-sonnet-4.6 ]
   [ "$(OPENCODE_SESSION_ID=x placement openrouter/x-ai/grok-4#high)" = subagent ]
   [ "$(OPENCODE_SESSION_ID=x native_model openrouter/x-ai/grok-4#high)" = openrouter/x-ai/grok-4 ]
+
+  # pi defaults to host CLI, and can opt in with subagent = on
+  [ "$(PI_SESSION_ID=x placement pi/anthropic/claude-sonnet-4-5)" = host ]
+  harness pi <<<'subagent = on'
+  [ "$(PI_SESSION_ID=x placement pi/anthropic/claude-sonnet-4-5#high)" = subagent ]
+  [ "$(PI_SESSION_ID=x native_model pi/anthropic/claude-sonnet-4-5#high)" = anthropic/claude-sonnet-4-5 ]
 
   # global native.* does not activate under non-subagent leads
   cat >>"$ORCHESTRA_CONFIG" <<'EOF'
 native.claude/sonnet = mapped-sonnet
 EOF
-  rm -f "$BATS_TEST_TMPDIR/conf/harness/grok.conf"
-  [ "$(GROK_SESSION_ID=x placement claude/sonnet#high)" = runtime ]
+  rm -f "$BATS_TEST_TMPDIR/conf/harness/pi.conf"
+  [ "$(PI_SESSION_ID=x placement claude/sonnet#high)" = runtime ]
 
   # subagent = off disables even explicit native.* mappings
   harness agy <<'EOF'
@@ -168,4 +184,68 @@ EOF
   run env ANTIGRAVITY_CONVERSATION_ID=x "$ORCH" ask research "what is a.txt?"
   [ "$status" -eq 0 ]
   [[ "$output" == *"NATIVE_ASK kind=agy model=gemini-4-hydrogen-medium effort=default"* ]]
+}
+
+@test "review --working excludes single-vendor lead and active multi-vendor model" {
+  git init -q .
+  echo hi >a.txt
+  git add a.txt
+  git -c user.name=t -c user.email=t@t commit -qm init
+  echo hi2 >>a.txt
+
+  # Single-vendor lead (claude): claude/* is excluded even when author has no '/'.
+  cat >"$ORCHESTRA_CONFIG" <<'EOF'
+review  = claude/opus#medium
+runtime = host
+EOF
+  run env CLAUDECODE=1 "$ORCH" review --working
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no usable review model differs from the author (claude)"* ]]
+
+  # Multi-vendor router lead (copilot): COPILOT_MODEL excludes only that model, allowing distinct models.
+  cat >"$ORCHESTRA_CONFIG" <<'EOF'
+review  = copilot/claude-sonnet-4.6#high, copilot/gpt-5.3-codex#medium
+runtime = host
+EOF
+  run env COPILOT_AGENT_SESSION_ID=x COPILOT_MODEL=claude-sonnet-4.6 "$ORCH" review --working
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"NATIVE_REVIEW kind=copilot model=gpt-5.3-codex effort=medium"* ]]
+
+  # Multi-vendor router lead (pi): PI_PROVIDER + PI_MODEL excludes only that provider/model.
+  harness pi <<<'subagent = on'
+  cat >"$ORCHESTRA_CONFIG" <<'EOF'
+review  = pi/anthropic/claude-sonnet-4-5#high, pi/openai/gpt-5.4#low
+runtime = host
+EOF
+  run env PI_SESSION_ID=x PI_PROVIDER=anthropic PI_MODEL=claude-sonnet-4-5 "$ORCH" review --working
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"NATIVE_REVIEW kind=pi model=openai/gpt-5.4 effort=low"* ]]
+}
+
+@test "copilot plan mode passes --allow-all-paths and pi passes -p -- before dash prompts" {
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  cat >"$BATS_TEST_TMPDIR/bin/copilot" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$BATS_TEST_TMPDIR/copilot.args"
+printf '{"type":"assistant.message","data":{"content":"ANSWER:\nok"}}\n'
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/copilot"
+
+  cat >"$BATS_TEST_TMPDIR/bin/pi" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$BATS_TEST_TMPDIR/pi.args"
+printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ANSWER:\nok"}]}}\n'
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/pi"
+
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" "$ORCH" ask copilot/claude-sonnet-4.6 "check file"
+  [ "$status" -eq 0 ]
+  grep -qx -- '--allow-tool' "$BATS_TEST_TMPDIR/copilot.args"
+  grep -qx -- '--allow-all-paths' "$BATS_TEST_TMPDIR/copilot.args"
+  grep -qx -- '--deny-tool' "$BATS_TEST_TMPDIR/copilot.args"
+
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" "$ORCH" ask pi/anthropic/claude-sonnet-4-5 "- list entrypoints"
+  [ "$status" -eq 0 ]
+  awk 'p == "-p" && $0 == "--" { ok = 1 } { p = $0 } END { exit ok ? 0 : 1 }' "$BATS_TEST_TMPDIR/pi.args"
+  grep -q -- '^- list entrypoints' "$BATS_TEST_TMPDIR/pi.args"
 }

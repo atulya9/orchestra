@@ -17,8 +17,9 @@ orchestra models list
 
 Roles: `cheap`, `build`, `review`, `review2`, `research` (ordered fallbacks) and `lead.explore`,
 `lead.task` (for your own subagents, in your agent's own model names). Values look like `model#effort`:
-`claude/`, `codex/`, `grok/`, `agy/` run that vendor's CLI, anything else is an OpenCode model. Orchestra picks
-where each runs (native first): your own subagent, your own CLI on this machine, else the runtime.
+`claude/`, `codex/`, `grok/`, `agy/`, `copilot/`, `pi/` run that vendor's CLI, anything else is an
+OpenCode model. Orchestra picks where each runs (native first): your own subagent, your own CLI on
+this machine, else the runtime.
 
 ## 1. Explore
 - Small/medium codebase questions: if your agent can spawn read-only subagents, spawn one with the
@@ -68,7 +69,7 @@ orchestra delegate .orchestra/tasks/<slug>.md
   list`) it runs in a Linux container, so install deps (`npm ci`, `uv sync`) — never symlink the
   host's. Missing toolchains go in `.orchestra/Dockerfile` (`FROM orchestra-opencode`).
 - If a run fails with a docker or login error, tell the user to run `orchestra docker login <kind>`
-  (`opencode|claude|codex|grok|agy`, interactive) — don't try to log in yourself.
+  (`opencode|claude|codex|grok|agy|copilot|pi`, interactive) — don't try to log in yourself.
 - If the output starts with `NATIVE_DELEGATE kind=<k> model=<m> effort=<e>`, the model is native to
   your harness, so you run it as your own subagent: spawn one with model `<m>` and, unless it says
   `default`, effort `<e>`. Tell it to work only in the printed `cwd`, follow the printed `prompt`

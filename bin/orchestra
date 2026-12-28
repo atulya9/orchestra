@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # orchestra — route coding tasks from a lead coding agent to native subagents, native CLIs
-# (claude, codex, grok, agy) and OpenCode models.
+# (claude, codex, grok, agy, copilot, pi) and OpenCode models.
 # Bash 3.2 compatible (macOS default shell).
 set -uo pipefail
 
-VERSION="0.2.0"
+VERSION="0.3.0"
 GLOBAL_CONF="${ORCHESTRA_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/orchestra/models.conf}"
 # Per-harness overrides: <dir>/<lead>.conf (claude.conf, codex.conf, ...), only the roles that differ.
 HARNESS_DIR="${ORCHESTRA_HARNESS_DIR:-$(dirname "$GLOBAL_CONF")/harness}"
-HARNESSES="claude codex grok agy opencode other"
+HARNESSES="claude codex grok agy opencode copilot pi other"
 MAX_LINES="${ORCHESTRA_MAX_LINES:-60}"
-OPENCODE="${ORCHESTRA_OPENCODE:-opencode}"
+OPENCODE_BIN="${ORCHESTRA_OPENCODE:-opencode}"
 # Output that means "this model is unavailable, try the next one".
 FALLBACK_RE='ProviderModelNotFound|model not found|not supported|rate.?limit|429|quota|insufficient|unauthori[sz]ed|401|403|overloaded|503|usage limit'
 
@@ -110,24 +110,26 @@ conf_source() {
 runtime() { local r="${ORCHESTRA_RUNTIME:-$(conf_lookup runtime)}"; echo "${r:-host}"; }
 
 # Which agent is leading, from the variable each harness sets for its shell commands.
-# Override with ORCHESTRA_LEAD=claude|codex|grok|agy|opencode|other.
+# Override with ORCHESTRA_LEAD=claude|codex|grok|agy|opencode|copilot|pi|other.
 lead_agent() {
   local l="${ORCHESTRA_LEAD:-}"
   if [ -z "$l" ]; then
     if [ -n "${CLAUDECODE:-}" ]; then l=claude
     elif [ -n "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}" ]; then l=codex
-    elif [ -n "${GROK_SESSION_ID:-}" ]; then l=grok
+    elif [ -n "${GROK_SESSION_ID:-}${CURSOR_AGENT:-}" ]; then l=grok
     elif [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then l=agy
-    elif [ -n "${OPENCODE_SESSION_ID:-}" ]; then l=opencode
+    elif [ -n "${OPENCODE:-}${OPENCODE_PID:-}${OPENCODE_CLIENT:-}${OPENCODE_SESSION_ID:-}" ]; then l=opencode
+    elif [ -n "${COPILOT_CLI:-}${COPILOT_SESSION_ID:-}${COPILOT_AGENT:-}${COPILOT_AGENT_SESSION_ID:-}" ]; then l=copilot
+    elif [ -n "${PI_SESSION_ID:-}${PI_CODING_AGENT:-}" ]; then l=pi
     fi
   fi
   echo "${l:-other}"
 }
 
 # Native CLIs orchestra drives directly (kind/model#effort); anything else is an OpenCode model.
-NATIVE_KINDS="claude codex grok agy"
+NATIVE_KINDS="claude codex grok agy copilot pi"
 # Leads that can spawn native subagents directly (override per harness with `subagent = on|off`).
-SUBAGENT_LEADS="claude agy codex"
+SUBAGENT_LEADS="claude agy codex grok opencode copilot"
 model_kind() { local k="${1%%/*}"; case " $NATIVE_KINDS " in *" $k "*) echo "$k" ;; *) echo opencode ;; esac; }
 
 # Native subagent model name for <spec> under the current lead, or return 1 if not native.
@@ -260,7 +262,7 @@ cmd_models() {
             *) where="$(runtime)" ;;
           esac
           if [ "$k" = opencode ]; then
-            [ -z "$avail" ] && { avail="$("$OPENCODE" models 2>/dev/null | strip_ansi)" || avail=" "; }
+            [ -z "$avail" ] && { avail="$("$OPENCODE_BIN" models 2>/dev/null | strip_ansi)" || avail=" "; }
             if [ "$avail" = " " ]; then
               echo "  ??      $r: $m (opencode isn't installed here; check with: orchestra docker models) [$where]"
             elif echo "$avail" | grep -qx "${m%%#*}"; then
@@ -326,13 +328,13 @@ BASE_IMAGE="orchestra-opencode"
 DATA_VOL="orchestra-opencode-data"
 CACHE_VOL="orchestra-opencode-cache"
 # Native CLI logins, one volume each: <kind>:<volume>:<config dir in the container>.
-CLI_VOLS="claude:orchestra-claude:/home/oc/.claude codex:orchestra-codex:/home/oc/.codex grok:orchestra-grok:/home/oc/.grok agy:orchestra-agy:/home/oc/.gemini"
+CLI_VOLS="claude:orchestra-claude:/home/oc/.claude codex:orchestra-codex:/home/oc/.codex grok:orchestra-grok:/home/oc/.grok agy:orchestra-agy:/home/oc/.gemini copilot:orchestra-copilot:/home/oc/.copilot pi:orchestra-pi:/home/oc/.pi"
 cli_vol_flags() { local e; for e in $CLI_VOLS; do printf '%s\n' -v "$(echo "$e" | cut -d: -f2):$(echo "$e" | cut -d: -f3)"; done; }
 
 have_docker() { command -v docker >/dev/null && docker info >/dev/null 2>&1; }
 
 build_base() {
-  local v; v="$("$OPENCODE" --version 2>/dev/null | grep -Eo '[0-9]+(\.[0-9]+)+' | head -1)"
+  local v; v="$("$OPENCODE_BIN" --version 2>/dev/null | grep -Eo '[0-9]+(\.[0-9]+)+' | head -1)"
   echo "[orchestra] building $BASE_IMAGE (opencode ${v:-latest})" >&2
   docker build -q --build-arg "OPENCODE_VERSION=${v:-latest}" -t "$BASE_IMAGE" "$KIT_DIR/docker" >&2
 }
@@ -398,7 +400,10 @@ cmd_docker() {
         grok)     cmd=(grok login --device-auth "$@") ;;
         agy)      echo "agy signs in on first start: follow the URL it prints, then type /exit."
                   cmd=(agy "$@") ;;
-        *) die "usage: orchestra docker login [opencode|claude|codex|grok|agy]" ;;
+        copilot)  cmd=(copilot login "$@") ;;
+        pi)       echo "pi signs in interactively: run /login inside pi, then /quit (or: orchestra docker login pi auth login <provider>)."
+                  cmd=(pi "$@") ;;
+        *) die "usage: orchestra docker login [opencode|claude|codex|grok|agy|copilot|pi]" ;;
       esac
       echo "Logging $kind in inside the worker container (kept in a docker volume)."
       docker run --rm -it --network host --user "$(id -u):$(id -g)" -e TERM=xterm-256color \
@@ -410,7 +415,7 @@ cmd_docker() {
         -v "$DATA_VOL:/home/oc/.local/share/opencode" -v "$CACHE_VOL:/home/oc/.cache" "${vols[@]}" \
         -v "$root:$root:ro" -w "$root" "$BASE_IMAGE" bash ;;
     models) in_box "$root" "$root" "" opencode models ;;
-    reset-login) local v="$DATA_VOL"; case "${2:-}" in claude|codex|grok|agy) v="orchestra-$2" ;; esac
+    reset-login) local v="$DATA_VOL"; case "${2:-}" in claude|codex|grok|agy|copilot|pi) v="orchestra-$2" ;; esac
       docker volume rm "$v" && echo "removed $v (log in again: orchestra docker login ${2:-})" ;;
     *) die "usage: orchestra docker build | login [kind] | shell | models | reset-login [kind]" ;;
   esac
@@ -422,21 +427,25 @@ timeout_secs() { local t="${ORCHESTRA_TIMEOUT:-$(conf_lookup timeout)}"; echo $(
 # jq filters over each CLI's streaming JSON: the final reply, and one line per action.
 jq_text() {
   case "$1" in
-    claude) echo 'select(.type=="result") | .result // empty' ;;
-    codex)  echo 'select(.type=="item.completed" and .item.type=="agent_message") | .item.text' ;;
-    grok)   echo 'if .type=="text" then .data elif .type=="tool_call" then "\n" else empty end' ;;
-    agy)    echo 'select(.event=="result") | .result.response // empty' ;;
-    *)      echo 'select(.type=="text") | .part.text' ;;
+    claude)  echo 'select(.type=="result") | .result // empty' ;;
+    codex)   echo 'select(.type=="item.completed" and .item.type=="agent_message") | .item.text' ;;
+    grok)    echo 'if .type=="text" then .data elif .type=="tool_call" then "\n" else empty end' ;;
+    agy)     echo 'select(.event=="result") | .result.response // empty' ;;
+    copilot) echo 'select(.type=="assistant.message" and .agentId == null and ((.data.parentToolCallId? // null) == null) and ((.data.content? // "") != "")) | .data.content' ;;
+    pi)      echo 'select(.type=="message_end" and .message.role=="assistant") | .message.content[]? | select(.type=="text") | .text' ;;
+    *)       echo 'select(.type=="text") | .part.text' ;;
   esac
 }
 # Each event becomes "A<tab>line" (an action) or "T<tab>text" (a reply fragment, joined by `pretty`).
 jq_pretty() {
   case "$1" in
-    claude) echo 'if .type=="assistant" then (.message.content[]? | if .type=="tool_use" then "A\t→ \(.name) \(.input.command // .input.file_path // .input.pattern // .input.description // "")" elif .type=="text" then "T\t\(.text) " else empty end) elif .type=="result" then "A\t✓ \(.subtype // "done")" else empty end' ;;
-    codex)  echo 'if .type=="item.completed" then (.item | if .type=="command_execution" then "A\t→ shell \(.command)" elif .type=="file_change" then "A\t→ edit \([.changes[]?.path] | join(" "))" elif .type=="mcp_tool_call" then "A\t→ \(.server).\(.tool)" elif .type=="web_search" then "A\t→ web_search \(.query // "")" elif .type=="agent_message" then "T\t\(.text) " else empty end) elif .type=="turn.completed" then "A\t✓ done" elif .type=="turn.failed" then "A\t✗ \(.error.message)" elif .type=="error" then "A\t✗ \(.message)" else empty end' ;;
-    grok)   echo 'if .type=="tool_call" then "A\t→ \(.toolName) \(.rawInput.command // .rawInput.path // .rawInput.file_path // .rawInput.target_file // .rawInput.description // "")" elif .type=="text" then "T\t\(.data)" elif .type=="end" then "A\t✓ \(.stopReason)" else empty end' ;;
-    agy)    echo 'if .event=="step_update" and .step_update.state=="DONE" then (.step_update | if .step_type=="tool" then "A\t→ \(.tool_name) \(.tool_info.parameters | (.CommandLine // .AbsolutePath // .TargetFile // .Query // tostring))" elif .text_delta then "T\t\(.text_delta)" else empty end) elif .event=="result" then "A\t✓ \(.result.status)" else empty end' ;;
-    *)      echo 'if .type=="tool_use" then "A\t→ \(.part.tool) \(.part.state.input.command // .part.state.input.filePath // .part.state.input.pattern // "")" elif .type=="text" then "T\t\(.part.text) " elif .type=="error" then "A\t✗ \(.error.message)" else empty end' ;;
+    claude)  echo 'if .type=="assistant" then (.message.content[]? | if .type=="tool_use" then "A\t→ \(.name) \(.input.command // .input.file_path // .input.pattern // .input.description // "")" elif .type=="text" then "T\t\(.text) " else empty end) elif .type=="result" then "A\t✓ \(.subtype // "done")" else empty end' ;;
+    codex)   echo 'if .type=="item.completed" then (.item | if .type=="command_execution" then "A\t→ shell \(.command)" elif .type=="file_change" then "A\t→ edit \([.changes[]?.path] | join(" "))" elif .type=="mcp_tool_call" then "A\t→ \(.server).\(.tool)" elif .type=="web_search" then "A\t→ web_search \(.query // "")" elif .type=="agent_message" then "T\t\(.text) " else empty end) elif .type=="turn.completed" then "A\t✓ done" elif .type=="turn.failed" then "A\t✗ \(.error.message)" elif .type=="error" then "A\t✗ \(.message)" else empty end' ;;
+    grok)    echo 'if .type=="tool_call" then "A\t→ \(.toolName) \(.rawInput.command // .rawInput.path // .rawInput.file_path // .rawInput.target_file // .rawInput.description // "")" elif .type=="text" then "T\t\(.data)" elif .type=="end" then "A\t✓ \(.stopReason)" else empty end' ;;
+    agy)     echo 'if .event=="step_update" and .step_update.state=="DONE" then (.step_update | if .step_type=="tool" then "A\t→ \(.tool_name) \(.tool_info.parameters | (.CommandLine // .AbsolutePath // .TargetFile // .Query // tostring))" elif .text_delta then "T\t\(.text_delta)" else empty end) elif .event=="result" then "A\t✓ \(.result.status)" else empty end' ;;
+    copilot) echo 'if .type=="tool.execution_start" then "A\t→ \(.data.toolName? // .data.name? // "tool") \(.data.arguments.command? // .data.arguments.path? // .data.arguments.file_path? // .data.arguments.pattern? // "")" elif .type=="assistant.message" and .agentId == null and ((.data.parentToolCallId? // null) == null) and ((.data.content? // "") != "") then "T\t\(.data.content) " elif .type=="session.shutdown" then (if .data.shutdownType? == "error" then "A\t✗ \(.data.errorReason? // .data.message? // "error")" else "A\t✓ done" end) elif .type=="result" then "A\t✓ done" elif .type=="session.error" then "A\t✗ \([.data.errorType?, (.data.statusCode? | select(. != null) | tostring), (.data.message? // .data.error?)] | map(select(. != null and . != "")) | join(" ") | if . == "" then "error" else . end)" else empty end' ;;
+    pi)      echo 'if .type=="tool_execution_start" then "A\t→ \(.toolName) \(.args.command // .args.path // .args.file_path // .args.pattern // "")" elif .type=="message_end" and .message.role=="assistant" then (if .message.stopReason=="error" then "A\t✗ \(.message.errorMessage // "error")" else (.message.content[]? | select(.type=="text") | "T\t\(.text) ") end) elif .type=="agent_end" then "A\t✓ done" else empty end' ;;
+    *)       echo 'if .type=="tool_use" then "A\t→ \(.part.tool) \(.part.state.input.command // .part.state.input.filePath // .part.state.input.pattern // "")" elif .type=="text" then "T\t\(.part.text) " elif .type=="error" then "A\t✗ \(.error.message)" else empty end' ;;
   esac
 }
 # pretty <kind> [dir...]  (stdin: raw stream) -> one short line per action / reply; non-JSON output
@@ -464,8 +473,14 @@ agent_text() {
   local f; f="fromjson? | objects | $(jq_text "$1")"
   if [ "$1" = grok ]; then jq -R -j "$f" "$2"; echo; else jq -R -r "$f" "$2"; fi
   grep -v "$NOISE_RE" "$2" | jq -R -r '(try fromjson catch null) as $j | if $j == null then .
-    else ($j | objects | select((.type // .event) == "error" or .type == "turn.failed" or .is_error == true)
-      | (.error.message? // .error? // .result? // .message? // tostring) | tostring) end' | strip_ansi
+    else ($j | objects | select((.type // .event) == "error" or .type == "turn.failed" or .type == "session.error" or (.type == "session.shutdown" and .data.shutdownType? == "error") or .is_error == true or (.type == "message_end" and .message.stopReason == "error"))
+      | (if .type == "session.error" then ([.data.errorType?, (.data.statusCode? | select(. != null) | tostring), (.data.message? // .data.error?)] | map(select(. != null and . != "")) | join(" ") | if . == "" then null else . end) // tostring
+        elif .type == "session.shutdown" then (.data.errorReason? // .data.message? // tostring)
+        else (.error.message? // .error? // .data.message? // .message.errorMessage? // .result? // .message? // tostring) end) | tostring) end' | strip_ansi
+}
+# session_id <raw> -> first session/conversation/thread id found in a CLI's JSONL stream.
+session_id() {
+  jq -R -r 'fromjson? | objects | (.conversation_id? // .sessionID? // .thread_id? // .data.sessionId? // (if .type=="session" then .id? else empty end) // empty)' "$1" | head -1
 }
 
 # run_agent <log> <cwd> <model> <agent> <prompt> [file]   -> exit code of the agent CLI (124 = timed out)
@@ -484,7 +499,7 @@ The attached file is at: $file (read it)."
   [ "$(runtime)" = docker ] && [ "$(placement "$3")" != host ] && where=docker
   local cmd
   case "$kind" in
-    opencode) cmd=("$OPENCODE" run --standalone --auto -m "$spec" --title orchestra --format json)
+    opencode) cmd=("$OPENCODE_BIN" run --standalone --auto -m "$spec" --title orchestra --format json)
       [ -n "$agent" ] && cmd+=(--agent "$agent")
       [ -n "$file" ] && cmd+=(-f "$file") ;;
     claude) sid="$(new_uuid)"
@@ -511,6 +526,17 @@ The attached file is at: $file (read it)."
       [ "$agent" = plan ] && cmd+=(--mode plan)
       cmd+=(--dangerously-skip-permissions)
       cmd+=(-p) ;;
+    copilot) cmd=(copilot --model "${m#*/}" --output-format json --no-ask-user --no-auto-update)
+      [ -n "$e" ] && cmd+=(--effort "$e")
+      if [ "$agent" = plan ]; then cmd+=(--allow-tool read --allow-all-paths --deny-tool write --deny-tool shell)
+      else cmd+=(--allow-all); fi
+      cmd+=(-p) ;;
+    pi) local pm="${m#*/}"
+      cmd=(pi --mode json)
+      case "$pm" in */*) cmd+=(--provider "${pm%%/*}" --model "${pm#*/}") ;; *) cmd+=(--model "$pm") ;; esac
+      [ -n "$e" ] && cmd+=(--thinking "$e")
+      [ "$agent" = plan ] && cmd+=(--tools "read,grep,find,ls")
+      cmd+=(-p --) ;;
   esac
   cmd+=("$prompt")
 
@@ -540,7 +566,7 @@ The attached file is at: $file (read it)."
   [ -n "$timed_out" ] && rc=124
 
   # Session id, so `orchestra attach` can reopen the conversation interactively.
-  [ -z "$sid" ] && sid="$(jq -R -r 'fromjson? | objects | (.conversation_id // .sessionID // .thread_id // empty)' "$raw" 2>/dev/null | head -1)"
+  [ -z "$sid" ] && sid="$(session_id "$raw")"
   printf '%s %s %s %s %s %s\n' "$(basename "$log" .log)" "$kind" "$where" "${sid:--}" "$3" "$cwd" >>"$rd/sessions"
   agent_text "$kind" "$raw" >"$log"
   [ -n "$timed_out" ] && echo "TIMED OUT after $((secs / 60))m" >>"$log"
@@ -801,6 +827,31 @@ cmd_finish() {
 
 # ----------------------------------------------------------------- review ----
 
+# Single-vendor leads where a bare lead name (without "/") means that whole CLI family.
+SINGLE_VENDOR_LEADS="claude codex grok"
+
+# Best-effort author identity for `review --working` when --author isn't given.
+working_author() {
+  local l; l="$(lead_agent)"
+  case "$l" in
+    copilot) [ -n "${COPILOT_MODEL:-}" ] && { echo "copilot/$COPILOT_MODEL"; return; } ;;
+    pi)
+      if [ -n "${PI_PROVIDER:-}" ] && [ -n "${PI_MODEL:-}" ]; then echo "pi/$PI_PROVIDER/$PI_MODEL"; return
+      elif [ -n "${PI_MODEL:-}" ]; then echo "pi/$PI_MODEL"; return; fi ;;
+  esac
+  echo "$l"
+}
+
+# Returns 0 if candidate model <m> matches <author> and should be excluded from reviewing.
+same_author() {
+  local m="${1%%#*}" au="${2%%#*}"
+  [ "$m" = "$au" ] && return 0
+  case "$au" in
+    */*) return 1 ;;
+    *) case " $SINGLE_VENDOR_LEADS " in *" $au "*) [ "$(model_kind "$m")" = "$au" ] ;; *) return 1 ;; esac ;;
+  esac
+}
+
 cmd_review() {
   local target="" model="" author="" base=""
   while [ $# -gt 0 ]; do
@@ -820,7 +871,7 @@ cmd_review() {
     # Diff the caller's checkout (may be a linked worktree), not the main checkout.
     rd="$sd/runs/_working"; mkdir -p "$rd"; cwd="$(work_root)"
     mount_if_outside "$root" "$cwd"
-    [ -z "$author" ] && author="$(lead_agent)"
+    [ -z "$author" ] && author="$(working_author)"
     git -C "$cwd" add -N . 2>/dev/null
     git -C "$cwd" diff "${base:-HEAD}" >"$rd/diff.patch"
   else
@@ -835,7 +886,7 @@ cmd_review() {
   # Reviewer must differ from the author.
   local cand="" m
   if [ -n "$model" ]; then cand="$model"
-  else for m in $(usable_models review); do [ "${m%%#*}" != "${author%%#*}" ] && cand="$cand $m"; done; fi
+  else for m in $(usable_models review); do same_author "$m" "$author" || cand="$cand $m"; done; fi
   [ -n "$cand" ] || die "no usable review model differs from the author ($author) with lead '$(lead_agent)'; add another to the review role"
 
   local prompt="You are a senior code reviewer. The attached diff.patch is the change under review; the repository is your working directory, so read surrounding code when needed. Do NOT modify any files.
@@ -975,11 +1026,13 @@ cmd_attach() {
   [ "$sid" != "-" ] || die "the last run of '$1' ($model) didn't report a session id"
   local cmd
   case "$kind" in
-    claude) cmd=(claude --resume "$sid") ;;
-    codex)  cmd=(codex resume "$sid"); [ "$where" = docker ] && cmd+=(--dangerously-bypass-approvals-and-sandbox) ;;
-    grok)   cmd=(grok --resume "$sid") ;;
-    agy)    cmd=(agy --conversation "$sid") ;;
-    *)      cmd=(opencode --session "$sid"); [ "$where" = host ] && cmd[0]="$OPENCODE" ;;
+    claude)  cmd=(claude --resume "$sid") ;;
+    codex)   cmd=(codex resume "$sid"); [ "$where" = docker ] && cmd+=(--dangerously-bypass-approvals-and-sandbox) ;;
+    grok)    cmd=(grok --resume "$sid") ;;
+    agy)     cmd=(agy --conversation "$sid") ;;
+    copilot) cmd=(copilot --resume "$sid") ;;
+    pi)      cmd=(pi --session "$sid") ;;
+    *)       cmd=(opencode --session "$sid"); [ "$where" = host ] && cmd[0]="$OPENCODE_BIN" ;;
   esac
   echo "Resuming $model ($kind) session $sid in ${cwd#$root/} [$where]. Quit the agent to come back." >&2
   if [ "$where" = docker ]; then
@@ -1022,7 +1075,7 @@ orchestra $VERSION — delegate work from your coding agent to other models
   orchestra models [list | get <role> | doctor] [--harness <name>]
   orchestra models set [--project | --harness [name]] <role> <m1,m2>
       --harness alone = the current lead's harness file; with list/get/doctor, view another harness.
-  orchestra docker [build | login [opencode|claude|codex|grok|agy] | shell | models | reset-login [kind]]
+  orchestra docker [build | login [opencode|claude|codex|grok|agy|copilot|pi] | shell | models | reset-login [kind]]
       Container runtime for workers (enable: orchestra models set runtime docker).
   orchestra status
       Every task's state; running ones show elapsed minutes and their latest action.

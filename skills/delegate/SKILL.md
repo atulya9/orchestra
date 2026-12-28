@@ -6,7 +6,7 @@ description: Hand one well-defined coding task to another model (the cheap or bu
 # Delegate one task
 
 1. Pick the role: `cheap` for mechanical work (tests, docs, boilerplate), `build` for real features.
-   If the user named a specific model, use `--model kind/model#effort` instead (`claude/`, `codex/`, `grok/`, `agy/`, or an OpenCode `provider/model`)
+   If the user named a specific model, use `--model kind/model#effort` instead (`claude/`, `codex/`, `grok/`, `agy/`, `copilot/`, `pi/`, or an OpenCode `provider/model`)
    (`orchestra models list` shows what's configured).
 2. Write `.orchestra/tasks/<slug>.md`:
    ```markdown
